@@ -39,13 +39,16 @@ pub struct UserStream {
 }
 
 impl UserStream {
+    #[tracing::instrument(skip(client))]
     pub(crate) async fn connect(
         client: &CoinbaseClient,
         product_ids: &[&str],
     ) -> Result<Self, CoinbaseError> {
+        tracing::info!("connecting to user WebSocket");
         let (ws, _) = connect_async(COINBASE_USER_WS)
             .await
             .map_err(|e| CoinbaseError::WebSocket(e.to_string()))?;
+        tracing::info!("user WebSocket connected");
 
         let (mut write, mut read) = ws.split();
 

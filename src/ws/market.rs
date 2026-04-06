@@ -53,14 +53,17 @@ pub struct MarketStream {
 
 impl MarketStream {
     /// Connect to the market data WebSocket and subscribe to the given channels.
+    #[tracing::instrument(skip(client))]
     pub(crate) async fn connect(
         client: &CoinbaseClient,
         product_ids: &[&str],
         channels: &[Channel],
     ) -> Result<Self, CoinbaseError> {
+        tracing::info!("connecting to market WebSocket");
         let (ws, _) = connect_async(COINBASE_MARKET_WS)
             .await
             .map_err(|e| CoinbaseError::WebSocket(e.to_string()))?;
+        tracing::info!("market WebSocket connected");
 
         let (mut write, mut read) = ws.split();
 

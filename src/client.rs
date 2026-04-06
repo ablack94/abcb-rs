@@ -44,6 +44,7 @@ impl CoinbaseClient {
     }
 
     /// Make an authenticated GET request and return the parsed JSON body.
+    #[tracing::instrument(skip(self), fields(method = "GET"))]
     pub(crate) async fn get(&self, path: &str) -> Result<serde_json::Value, CoinbaseError> {
         let host = self.api_host();
         let jwt = build_jwt(&self.api_key, &self.api_secret, "GET", host, path)?;
@@ -61,6 +62,7 @@ impl CoinbaseClient {
     }
 
     /// Make an authenticated POST request and return the parsed JSON body.
+    #[tracing::instrument(skip(self, body), fields(method = "POST"))]
     pub(crate) async fn post(
         &self,
         path: &str,
@@ -85,6 +87,7 @@ impl CoinbaseClient {
 
     /// Make an authenticated DELETE request and return the parsed JSON body.
     #[allow(dead_code)]
+    #[tracing::instrument(skip(self, body), fields(method = "DELETE"))]
     pub(crate) async fn delete(
         &self,
         path: &str,
