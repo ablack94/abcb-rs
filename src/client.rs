@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use crate::auth::{build_jwt, build_ws_jwt};
-use crate::error::CoinbaseError;
+use crate::auth::build_jwt;
+use crate::error::{ConfigError, RestError};
 
 const DEFAULT_BASE_URL: &str = "https://api.coinbase.com";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -45,7 +45,7 @@ impl CoinbaseClient {
 
     /// Make an authenticated GET request and return the parsed JSON body.
     #[tracing::instrument(skip(self), fields(method = "GET"))]
-    pub(crate) async fn get(&self, path: &str) -> Result<serde_json::Value, CoinbaseError> {
+    pub(crate) async fn get(&self, path: &str) -> Result<serde_json::Value, RestError> {
         let host = self.api_host();
         let jwt = build_jwt(&self.api_key, &self.api_secret, "GET", host, path)?;
 
@@ -67,7 +67,7 @@ impl CoinbaseClient {
         &self,
         path: &str,
         body: &serde_json::Value,
-    ) -> Result<serde_json::Value, CoinbaseError> {
+    ) -> Result<serde_json::Value, RestError> {
         let body_str = serde_json::to_string(body)?;
         let host = self.api_host();
         let jwt = build_jwt(&self.api_key, &self.api_secret, "POST", host, path)?;
@@ -92,7 +92,7 @@ impl CoinbaseClient {
         &self,
         path: &str,
         body: Option<&serde_json::Value>,
-    ) -> Result<serde_json::Value, CoinbaseError> {
+    ) -> Result<serde_json::Value, RestError> {
         let host = self.api_host();
         let jwt = build_jwt(&self.api_key, &self.api_secret, "DELETE", host, path)?;
 
@@ -115,7 +115,7 @@ impl CoinbaseClient {
     async fn handle_response(
         &self,
         resp: reqwest::Response,
-    ) -> Result<serde_json::Value, CoinbaseError> {
+    ) -> Result<serde_json::Value, RestError> {
         let status = resp.status();
         let body = resp.text().await?;
 
@@ -125,7 +125,7 @@ impl CoinbaseClient {
                 body = &body[..body.len().min(500)],
                 "Coinbase API error"
             );
-            return Err(CoinbaseError::http(
+            return Err(RestError::http(
                 status.as_u16(),
                 body[..body.len().min(500)].to_string(),
             ));
@@ -135,10 +135,6 @@ impl CoinbaseClient {
         Ok(data)
     }
 
-    /// Build a JWT for WebSocket authentication.
-    pub(crate) fn ws_jwt(&self) -> Result<String, CoinbaseError> {
-        build_ws_jwt(&self.api_key, &self.api_secret)
-    }
 }
 
 /// Builder for [`CoinbaseClient`].
@@ -171,21 +167,16 @@ impl CoinbaseClientBuilder {
         self
     }
 
-    pub fn build(self) -> Result<CoinbaseClient, CoinbaseError> {
-        let api_key = self
-            .api_key
-            .ok_or_else(|| CoinbaseError::InvalidConfig("api_key is required".into()))?;
+    pub fn build(self) -> Result<CoinbaseClient, ConfigError> {
+        let api_key = self.api_key.ok_or(ConfigError::MissingField("api_key"))?;
         let api_secret = self
             .api_secret
-            .ok_or_else(|| CoinbaseError::InvalidConfig("api_secret is required".into()))?;
+            .ok_or(ConfigError::MissingField("api_secret"))?;
 
         let base_url = self.base_url.unwrap_or_else(|| DEFAULT_BASE_URL.into());
         let timeout = self.timeout.unwrap_or(DEFAULT_TIMEOUT);
 
-        let http = reqwest::Client::builder()
-            .timeout(timeout)
-            .build()
-            .map_err(|e| CoinbaseError::InvalidConfig(format!("HTTP client build failed: {e}")))?;
+        let http = reqwest::Client::builder().timeout(timeout).build()?;
 
         Ok(CoinbaseClient {
             api_key,
@@ -193,5 +184,72 @@ impl CoinbaseClientBuilder {
             base_url,
             http,
         })
+    }
+}
+
+/// Stream creation methods — available when both `rest` and `ws` are enabled.
+#[cfg(feature = "ws")]
+impl CoinbaseClient {
+    /// Connect to the market data WebSocket and subscribe to the given channels.
+    ///
+    /// Returns an async `Stream` that yields `MarketEventEnvelope`s.
+    /// The stream automatically reconnects with exponential backoff on disconnection.
+    pub async fn market_stream(
+        &self,
+        product_ids: &[crate::primitives::ProductId],
+        channels: &[crate::ws::Channel],
+    ) -> Result<crate::ws::MarketStream, crate::error::WsError> {
+        crate::ws::MarketStream::connect(&self.api_key, &self.api_secret, product_ids, channels)
+            .await
+    }
+
+    /// Connect to the user/order WebSocket.
+    ///
+    /// Returns an async `Stream` that yields `UserEventEnvelope`s.
+    /// The stream automatically reconnects with exponential backoff on disconnection.
+    pub async fn user_stream(
+        &self,
+        product_ids: &[crate::primitives::ProductId],
+    ) -> Result<crate::ws::UserStream, crate::error::WsError> {
+        crate::ws::UserStream::connect(&self.api_key, &self.api_secret, product_ids).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn builder_missing_key() {
+        let err = CoinbaseClient::builder()
+            .api_secret("secret")
+            .build()
+            .unwrap_err();
+        assert!(matches!(err, ConfigError::MissingField("api_key")));
+    }
+
+    #[test]
+    fn builder_missing_secret() {
+        let err = CoinbaseClient::builder().api_key("key").build().unwrap_err();
+        assert!(matches!(err, ConfigError::MissingField("api_secret")));
+    }
+
+    #[test]
+    fn builder_success() {
+        let client = CoinbaseClient::builder()
+            .api_key("key")
+            .api_secret("secret")
+            .base_url("https://api-sandbox.coinbase.com")
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap();
+        assert_eq!(client.base_url, "https://api-sandbox.coinbase.com");
+    }
+
+    #[test]
+    fn new_defaults() {
+        let client = CoinbaseClient::new("key", "secret");
+        assert_eq!(client.base_url, "https://api.coinbase.com");
+        assert_eq!(client.api_host(), "api.coinbase.com");
     }
 }

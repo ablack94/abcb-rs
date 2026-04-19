@@ -9,7 +9,7 @@ use ed25519_dalek::{SigningKey, Signer};
 use rand::RngCore;
 use serde_json::json;
 
-use crate::error::CoinbaseError;
+use crate::error::AuthError;
 
 /// Generate a JWT for a Coinbase REST API request.
 ///
@@ -24,7 +24,7 @@ pub fn build_jwt(
     method: &str,
     host: &str,
     path: &str,
-) -> Result<String, CoinbaseError> {
+) -> Result<String, AuthError> {
     let signing_key = make_signing_key(api_secret)?;
 
     let now = std::time::SystemTime::now()
@@ -61,7 +61,7 @@ pub fn build_jwt(
 pub fn build_ws_jwt(
     api_key: &str,
     api_secret: &str,
-) -> Result<String, CoinbaseError> {
+) -> Result<String, AuthError> {
     let signing_key = make_signing_key(api_secret)?;
 
     let now = std::time::SystemTime::now()
@@ -88,19 +88,21 @@ pub fn build_ws_jwt(
     sign_jwt(&signing_key, &header, &payload)
 }
 
-fn make_signing_key(api_secret: &str) -> Result<SigningKey, CoinbaseError> {
-    let secret_bytes = BASE64.decode(api_secret)
-        .map_err(|e| CoinbaseError::Auth(format!("Failed to base64-decode API secret: {}", e)))?;
+fn make_signing_key(api_secret: &str) -> Result<SigningKey, AuthError> {
+    let secret_bytes = BASE64
+        .decode(api_secret)
+        .map_err(|e| AuthError::new(format!("Failed to base64-decode API secret: {}", e)))?;
 
     if secret_bytes.len() < 32 {
-        return Err(CoinbaseError::Auth(
-            format!("API secret too short: {} bytes (need >= 32)", secret_bytes.len()),
-        ));
+        return Err(AuthError::new(format!(
+            "API secret too short: {} bytes (need >= 32)",
+            secret_bytes.len()
+        )));
     }
 
     let seed: [u8; 32] = secret_bytes[..32]
         .try_into()
-        .map_err(|_| CoinbaseError::Auth("Failed to extract 32-byte seed from secret".into()))?;
+        .map_err(|_| AuthError::new("Failed to extract 32-byte seed from secret"))?;
 
     Ok(SigningKey::from_bytes(&seed))
 }
@@ -115,7 +117,7 @@ fn sign_jwt(
     signing_key: &SigningKey,
     header: &serde_json::Value,
     payload: &serde_json::Value,
-) -> Result<String, CoinbaseError> {
+) -> Result<String, AuthError> {
     let header_b64 = BASE64URL.encode(header.to_string().as_bytes());
     let payload_b64 = BASE64URL.encode(payload.to_string().as_bytes());
     let message = format!("{}.{}", header_b64, payload_b64);
@@ -214,14 +216,14 @@ mod tests {
 
     #[test]
     fn test_short_secret_rejected() {
-        let short = BASE64.encode(&[0u8; 16]);
+        let short = BASE64.encode([0u8; 16]);
         let err = build_jwt("key", &short, "GET", "host", "/path").unwrap_err();
-        assert!(matches!(err, CoinbaseError::Auth(_)));
+        assert!(err.to_string().contains("too short"));
     }
 
     #[test]
     fn test_invalid_base64_rejected() {
         let err = build_jwt("key", "not-valid-base64!!!", "GET", "host", "/path").unwrap_err();
-        assert!(matches!(err, CoinbaseError::Auth(_)));
+        assert!(err.to_string().contains("base64"));
     }
 }

@@ -1,42 +1,73 @@
+#[cfg(any(feature = "rest", feature = "ws"))]
 use std::fmt;
 
-/// Errors returned by the Coinbase client.
+/// Failure to sign a request — usually a malformed API secret.
+///
+/// Used by both REST and WebSocket flows, since both authenticate with a JWT.
+#[cfg(any(feature = "rest", feature = "ws"))]
 #[derive(Debug, thiserror::Error)]
-pub enum CoinbaseError {
-    /// Authentication failure (bad key, secret too short, etc.)
-    #[error("auth error: {0}")]
-    Auth(String),
+#[error("auth error: {0}")]
+pub struct AuthError(String);
 
-    /// HTTP error from the Coinbase API.
+#[cfg(any(feature = "rest", feature = "ws"))]
+impl AuthError {
+    pub(crate) fn new(msg: impl fmt::Display) -> Self {
+        Self(msg.to_string())
+    }
+}
+
+/// Errors returned from REST API calls.
+#[cfg(feature = "rest")]
+#[derive(Debug, thiserror::Error)]
+pub enum RestError {
+    #[error(transparent)]
+    Auth(#[from] AuthError),
+
     #[error("HTTP {status}: {body}")]
-    Http {
-        status: u16,
-        body: String,
-    },
+    Http { status: u16, body: String },
 
-    /// JSON serialization/deserialization error.
     #[error("JSON error: {0}")]
     Json(#[from] serde_json::Error),
 
-    /// HTTP transport error (network, timeout, etc.)
     #[error("request error: {0}")]
     Request(#[from] reqwest::Error),
-
-    /// WebSocket error.
-    #[error("websocket error: {0}")]
-    WebSocket(String),
-
-    /// Invalid client configuration.
-    #[error("invalid config: {0}")]
-    InvalidConfig(String),
 }
 
-impl CoinbaseError {
+#[cfg(feature = "rest")]
+impl RestError {
     pub fn http(status: u16, body: impl Into<String>) -> Self {
-        Self::Http { status, body: body.into() }
+        Self::Http {
+            status,
+            body: body.into(),
+        }
     }
+}
 
-    pub fn ws(msg: impl fmt::Display) -> Self {
-        Self::WebSocket(msg.to_string())
+/// Errors returned from WebSocket connections.
+#[cfg(feature = "ws")]
+#[derive(Debug, thiserror::Error)]
+pub enum WsError {
+    #[error(transparent)]
+    Auth(#[from] AuthError),
+
+    #[error("websocket error: {0}")]
+    Connection(String),
+}
+
+#[cfg(feature = "ws")]
+impl WsError {
+    pub fn connection(msg: impl fmt::Display) -> Self {
+        Self::Connection(msg.to_string())
     }
+}
+
+/// Errors from constructing a [`crate::CoinbaseClient`] via its builder.
+#[cfg(feature = "rest")]
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("missing required field: {0}")]
+    MissingField(&'static str),
+
+    #[error("HTTP client build failed: {0}")]
+    HttpClient(#[from] reqwest::Error),
 }
